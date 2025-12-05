@@ -1,0 +1,207 @@
+// Este é o arquivo principal do Prisma: /prisma/schema.prisma
+
+datasource db {
+  provider = "mysql"
+  url      = env("DATABASE_URL") // Vem do seu arquivo .env
+}
+
+// 2. Gerador do Cliente Prisma (para usar no seu código Node.js)
+generator client {
+  provider = "prisma-client-js"
+}
+
+// --- MÓDULO DE USUÁRIOS E AUTENTICAÇÃO ---
+
+model User {
+  id           String    @id @default(uuid())
+  email        String    @unique
+  name         String
+  passwordHash String
+  role         Role      @default(CLIENT)
+  addresses    Address[]
+  cart         Cart?
+  orders       Order[]
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+}
+
+model Address {
+  id        String   @id @default(uuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  street    String
+  number    String
+  zipCode   String // CEP
+  city      String
+  state     String
+  country   String   @default("BR")
+  type      String   @default("SHIPPING") // "SHIPPING" ou "BILLING"
+  orders    Order[]
+  createdAt DateTime @default(now())
+}
+
+enum Role {
+  CLIENT
+  ADMIN
+}
+
+// --- MÓDULO DE PRODUTOS E CATÁLOGO ---
+
+model Product {
+  id                  String               @id @default(uuid())
+  name                String
+  description         String
+  price               Decimal              @db.Decimal(10, 2) // Essencial para dinheiro
+  sku                 String               @unique // "Stock Keeping Unit"
+  imageUrl      String?  @db.VarChar(500)
+  // Para cálculo de frete
+  weightInGrams       Float
+  lengthInCm          Float
+  widthInCm           Float
+  heightInCm          Float
+
+  cartItems           CartItem[]
+  orderItems          OrderItem[]
+  inventoryMovements  InventoryMovement[]
+  
+  createdAt           DateTime             @default(now())
+  updatedAt           DateTime             @updatedAt
+}
+
+// --- MÓDULO DE CARRINHO (E-COMMERCE) ---
+
+model Cart {
+  id        String     @id @default(uuid())
+  userId    String     @unique // Um carrinho por usuário
+  user      User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  items     CartItem[]
+  createdAt DateTime   @default(now())
+  updatedAt DateTime   @updatedAt
+}
+
+model CartItem {
+  id        String   @id @default(uuid())
+  cartId    String
+  cart      Cart     @relation(fields: [cartId], references: [id], onDelete: Cascade)
+  productId String
+  product   Product  @relation(fields: [productId], references: [id])
+  quantity  Int
+  createdAt DateTime @default(now())
+
+  @@unique([cartId, productId]) // Impede o mesmo produto de ser adicionado duas vezes
+}
+
+// --- MÓDULO DE PEDIDOS E PAGAMENTOS ---
+
+model Order {
+  id                  String      @id @default(uuid())
+  userId              String
+  user                User        @relation(fields: [userId], references: [id])
+  status              OrderStatus @default(PENDING_PAYMENT)
+  
+  items               OrderItem[]
+  
+  // Endereço de entrega (um "snapshot" do endereço no momento da compra)
+  shippingAddressId   String
+  shippingAddress     Address     @relation(fields: [shippingAddressId], references: [id])
+  
+  shippingFee         Decimal     @db.Decimal(10, 2)
+  totalAmount         Decimal     @db.Decimal(10, 2) // items + frete
+  
+  payments            Payment[]
+  
+  createdAt           DateTime    @default(now())
+  updatedAt           DateTime    @updatedAt
+}
+
+model OrderItem {
+  id                      String  @id @default(uuid())
+  orderId                 String
+  order                   Order   @relation(fields: [orderId], references: [id])
+  productId               String
+  product                 Product @relation(fields: [productId], references: [id])
+  quantity                Int
+  
+  // Importante: Guarda o preço do produto no momento da compra
+  priceAtTimeOfPurchase   Decimal @db.Decimal(10, 2)
+
+  @@unique([orderId, productId])
+}
+
+model Payment {
+  id                  String        @id @default(uuid())
+  orderId             String
+  order               Order         @relation(fields: [orderId], references: [id])
+  gateway             String        // Ex: "mercadopago", "stripe"
+  gatewayTransactionId String       // ID do pagamento no gateway
+  status              PaymentStatus @default(PENDING)
+  amount              Decimal       @db.Decimal(10, 2)
+  createdAt           DateTime      @default(now())
+}
+
+enum OrderStatus {
+  PENDING_PAYMENT
+  PAID
+  SHIPPED
+  DELIVERED
+  CANCELLED
+}
+
+enum PaymentStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+
+// --- MÓDULOS DE GESTÃO (ADMIN) ---
+
+// 1. Tabela de Estoque (o "Livro Razão" do seu estoque)
+model InventoryMovement {
+  id          String               @id @default(uuid())
+  productId   String
+  product     Product              @relation(fields: [productId], references: [id])
+  
+  // +10 para entrada, -2 para saida_venda
+  quantity    Int
+  
+  type        InventoryMovementType
+  
+  // Custo unitário (apenas para entradas)
+  unitCost    Decimal?             @db.Decimal(10, 2) 
+  
+  createdAt   DateTime             @default(now())
+}
+
+enum InventoryMovementType {
+  MANUAL_ENTRY  // Entrada (Compra de fornecedor)
+  SALE_EXIT     // Saída (Venda no E-commerce)
+  ADJUSTMENT    // Ajuste (Perda, etc.)
+}
+
+
+// 2. Tabela de Transações Financeiras (o "Livro Razão" do seu financeiro)
+// ESSA É A TABELA QUE ALIMENTA SEUS GRÁFICOS DE ADMIN
+model FinancialTransaction {
+  id            String                 @id @default(uuid())
+  description   String
+  
+  // +500.00 para receita, -100.00 para custo/despesa
+  amount        Decimal                @db.Decimal(10, 2)
+  
+  type          FinancialTransactionType
+  
+  // Para linkar com a origem (Ex: um Pedido ou uma Entrada de Estoque)
+  referenceId   String? 
+  referenceType String?                // Ex: "Order" ou "InventoryMovement"
+  
+  createdAt     DateTime               @default(now())
+}
+
+enum FinancialTransactionType {
+  REVENUE_SALE    // Receita (Venda no E-commerce)
+  PRODUCT_COST    // Custo (Baixa do produto vendido)
+  SHIPPING_REVENUE// Receita (Valor pago pelo cliente no frete)
+  SUPPLIER_COST   // Despesa (Compra de fornecedor)
+  OTHER_EXPENSE   // Outras despesas
+}
